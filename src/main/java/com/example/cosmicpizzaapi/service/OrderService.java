@@ -7,6 +7,7 @@ import com.example.cosmicpizzaapi.model.Order;
 import com.example.cosmicpizzaapi.repository.DroneRepository;
 import com.example.cosmicpizzaapi.repository.OrderRepository;
 import java.math.BigDecimal;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +36,23 @@ public class OrderService {
 		}
 
 		return orderRepository.save(new Order(droneId, weightKg, customerName));
+	}
+
+	/**
+	 * Spec 002: the drone's existence is checked explicitly before querying, because
+	 * findByDroneId returns an empty list for both a drone with no orders and a drone that
+	 * does not exist — so the query alone cannot tell a 200 with [] from a 404.
+	 * <p>
+	 * The ordering of the returned list is unspecified; no ORDER BY is applied and none may
+	 * be assumed by callers or tests.
+	 */
+	@Transactional(readOnly = true)
+	public List<Order> findOrdersForDrone(Long droneId) {
+		if (!droneRepository.existsById(droneId)) {
+			throw new DroneNotFoundException(droneId);
+		}
+
+		return orderRepository.findByDroneId(droneId);
 	}
 
 }

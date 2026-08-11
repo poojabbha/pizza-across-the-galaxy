@@ -7,12 +7,14 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.example.cosmicpizzaapi.error.DroneNotFoundException;
 import com.example.cosmicpizzaapi.error.OrderExceedsDroneCapacityException;
 import com.example.cosmicpizzaapi.model.Drone;
 import com.example.cosmicpizzaapi.model.Order;
 import com.example.cosmicpizzaapi.repository.DroneRepository;
 import com.example.cosmicpizzaapi.repository.OrderRepository;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -28,6 +30,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class OrderServiceTest {
 
 	private static final Long DRONE_ID = 1L;
+
+	private static final Long UNKNOWN_DRONE_ID = 9999L;
 
 	@Mock
 	private DroneRepository droneRepository;
@@ -79,10 +83,47 @@ class OrderServiceTest {
 		verify(orderRepository).save(any(Order.class));
 	}
 
+	/**
+	 * Spec 002 AC1 — only the requested drone's orders are returned. The never().findAll()
+	 * check pins down that the service queries by droneId rather than filtering the whole
+	 * table, which is the failure mode a single-drone fixture would hide.
+	 */
+	@Test
+	void returnsOnlyOrdersAssignedToRequestedDrone() {
+		when(droneRepository.existsById(DRONE_ID)).thenReturn(true);
+		when(orderRepository.findByDroneId(DRONE_ID))
+				.thenReturn(List.of(order(DRONE_ID, "1", "Zaphod"), order(DRONE_ID, "2", "Trillian"),
+						order(DRONE_ID, "3", "Marvin")));
+
+		List<Order> orders = orderService.findOrdersForDrone(DRONE_ID);
+
+		assertThat(orders).hasSize(3).allSatisfy(order -> assertThat(order.getDroneId()).isEqualTo(DRONE_ID));
+		verify(orderRepository, never()).findAll();
+	}
+
+	/**
+	 * Spec 002 AC3 — an unknown drone throws before the order query runs, so the caller can
+	 * never receive an empty list that would be indistinguishable from a drone with no
+	 * orders.
+	 */
+	@Test
+	void unknownDroneThrowsDroneNotFound() {
+		when(droneRepository.existsById(UNKNOWN_DRONE_ID)).thenReturn(false);
+
+		assertThatExceptionOfType(DroneNotFoundException.class)
+				.isThrownBy(() -> orderService.findOrdersForDrone(UNKNOWN_DRONE_ID));
+
+		verify(orderRepository, never()).findByDroneId(any());
+	}
+
 	private Drone droneWithCapacity(String maxCapacityKg) {
 		Drone drone = new Drone("Slice Runner", new BigDecimal(maxCapacityKg));
 		drone.setId(DRONE_ID);
 		return drone;
+	}
+
+	private Order order(Long droneId, String weightKg, String customerName) {
+		return new Order(droneId, new BigDecimal(weightKg), customerName);
 	}
 
 }
