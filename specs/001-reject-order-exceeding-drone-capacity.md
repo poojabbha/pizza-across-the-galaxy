@@ -161,3 +161,158 @@ Recorded for the reflection step — what the story left unverifiable, and what 
 6. **No new ACs were added.** The rule about weight validation, drone state, and updates could
    each justify one; they are listed as out of scope instead so the diff stays reviewable
    against the original five.
+
+---
+
+# Spec: 002 — List Orders Assigned to a Drone
+
+Story B, the stretch goal. Kept in this file after spec 001 by request; it is a separate,
+independently implementable and reviewable unit of work.
+
+## Story
+
+As a fleet manager, I want to retrieve all delivery orders assigned to a specific drone, so that
+I can review its workload without cross-referencing every order manually.
+
+## Baseline
+
+Spec 001 is implemented and merged. The repository now contains:
+
+- `Drone` (`id`, `name`, `maxCapacityKg`) and `Order` (`id`, `droneId`, `weightKg`,
+  `customerName`); `Order` maps to table `orders`, and `droneId` is a plain column, not a
+  `@ManyToOne` association.
+- `DroneRepository` and `OrderRepository`, both bare `JpaRepository` interfaces with no derived
+  query methods.
+- `POST /api/orders` — the only endpoint. **No `GET` endpoint of any kind exists yet.**
+- `OrderResponse(id, droneId, weightKg, customerName)`, frozen by spec 001, plus
+  `OrderResponse.from(Order)`.
+- `ErrorCode.DRONE_NOT_FOUND`, `DroneNotFoundException`, and a `GlobalExceptionHandler` that
+  already maps that exception to **404** with body `{"errorCode":"DRONE_NOT_FOUND"}`.
+
+That last point matters: the 404 path required by AC3 is already built and tested. This spec
+reuses it rather than adding a second not-found mechanism.
+
+This spec adds one endpoint: **`GET /api/drones/{droneId}/orders`**, returning a bare JSON array.
+
+## In Scope
+
+- A derived repository query returning the orders whose `droneId` matches the requested drone.
+- `GET /api/drones/{droneId}/orders` returning HTTP 200 with a JSON array of the frozen
+  `OrderResponse` shape.
+- Returning an empty array for a drone that exists but has no orders.
+- Returning 404, via the existing `DroneNotFoundException`, for a drone that does not exist.
+
+## Out of Scope
+
+- Pagination, sorting, and filtering of the returned list (by weight, customer, or anything else).
+- **Aggregates.** "Review its workload" could imply a total weight, a remaining-capacity figure,
+  or an order count in the payload. None are included; the response is a plain array of orders.
+- Any change to `POST /api/orders` or the spec 001 capacity rule.
+- Order status, delivery state, or scheduling.
+- A drone-listing endpoint, a single-order `GET`, and any endpoint beyond the one named above.
+- Converting `Order.droneId` into a JPA association, and any related fetch-strategy or N+1
+  tuning.
+- Authentication, authorization, caching, and rate limiting.
+- A response envelope or metadata wrapper.
+
+## Must NOT Change
+
+- All five spec 001 ACs and their seven tests must still pass, unmodified.
+- The `OrderResponse` shape frozen by spec 001 — this spec reuses it and must not reorder,
+  rename, or extend its fields.
+- `CapacityExceededResponse`, and the existing `ErrorCode` constants. New constants may be added;
+  existing ones must not be renamed or removed.
+- The status codes and body of `POST /api/orders` (201 / 422 / 404).
+- `application.properties` — the datasource stays implicit.
+- The `annotationProcessorPaths` block in `pom.xml`.
+- The `contextLoads` smoke test.
+
+## Acceptance Criteria
+
+- **AC1:** Given a drone with three orders assigned **and a second drone with its own orders**,
+  when I request the first drone's orders, then the response is HTTP 200 containing exactly that
+  drone's three orders and none belonging to the second drone. The comparison is
+  order-independent — see the ordering constraint below.
+- **AC2:** Given a drone that exists with no orders assigned, when I request its orders, then the
+  response is HTTP 200 with body exactly `[]` — not 404, and not an error.
+- **AC3:** Given a `droneId` that does not exist, when I request its orders, then the response is
+  HTTP 404 with body `{"errorCode":"DRONE_NOT_FOUND"}` — specifically not HTTP 200 with an empty
+  array.
+- **AC4:** Given a drone with orders, then each element of the returned array carries the frozen
+  `OrderResponse` fields — `id`, `droneId`, `weightKg`, `customerName` — with `weightKg` asserted
+  numerically so that both `4` and `4.000` satisfy the assertion.
+
+## Technical Constraints
+
+- `OrderRepository` gains a derived query `List<Order> findByDroneId(Long droneId)`. No JPQL, no
+  `@Query`.
+- **The drone-existence check cannot be inferred from the order query.** `findByDroneId` returns
+  an empty list both for a drone with no orders and for a drone that does not exist, so AC2 and
+  AC3 are indistinguishable without an explicit `droneRepository.existsById(...)` (or `findById`)
+  check first. That check runs before the order query and throws `DroneNotFoundException`. This is
+  the same short-circuit shape as spec 001's AC5.
+- The existence check lives in `OrderService`, not the controller — it is a business rule.
+- Reuse `DroneNotFoundException` and the existing `GlobalExceptionHandler` mapping. Do not add a
+  second not-found exception or a controller-local error body.
+- Reuse `OrderResponse.from(Order)` for mapping. No new response DTO.
+- The service method is annotated `@Transactional(readOnly = true)`.
+- **List ordering is unspecified.** No `ORDER BY` is required and none may be assumed; tests must
+  assert membership order-independently (`containsExactlyInAnyOrder`), so the ACs do not silently
+  freeze an incidental database ordering.
+- The controller for the `/api/drones/{droneId}/orders` path is separate from `OrderController`,
+  which is mapped at `/api/orders`.
+
+## Test Plan
+
+| AC | Test |
+|---|---|
+| AC1 | `OrderServiceTest#returnsOnlyOrdersAssignedToRequestedDrone` + `DroneOrderControllerTest#returnsAllOrdersForDrone` |
+| AC2 | `DroneOrderControllerTest#droneWithNoOrdersReturnsEmptyList` |
+| AC3 | `OrderServiceTest#unknownDroneThrowsDroneNotFound` + `DroneOrderControllerTest#unknownDroneReturns404` |
+| AC4 | `DroneOrderControllerTest#returnedOrdersIncludeWeightAndCustomerName` |
+
+- `OrderServiceTest`: existing class, extended. JUnit 5 + Mockito against mocked repositories.
+  AC1's isolation assertion at this layer verifies the service queries by `droneId` rather than
+  calling `findAll()`.
+- `DroneOrderControllerTest`: new class, `@SpringBootTest` + MockMvc against real H2, following the
+  same non-`@Transactional`, seed-in-`@BeforeEach` pattern as `OrderControllerTest`, so committed
+  state is what gets asserted.
+- AC1's controller test seeds two drones so that a `findAll()` implementation fails it.
+
+## Definition of Done
+
+- [ ] Every AC has a passing test, mapped as above.
+- [ ] `mvn test` is green, including all seven spec 001 tests and `contextLoads`.
+- [ ] Nothing in the diff that this spec did not ask for — in particular no pagination, no
+      aggregate fields, no second not-found mechanism, no change to `OrderResponse`.
+- [ ] Nothing in "Must NOT Change" was touched.
+- [ ] Spec linked in the PR, with the AC-to-test table in the description.
+
+## Deviations from the raw story
+
+1. **AC1 was the weak one — it did not test isolation.** "Given a drone with three orders
+   assigned, when I request that drone's orders, then all three are returned" is satisfied by an
+   implementation that returns *every* order in the database, because the obvious fixture only
+   populates one drone. It now requires a second drone with its own orders and asserts the
+   response excludes them, so `findAll()` fails the test. This is the Story B counterpart of spec
+   001's AC5 problem: the original wording tested the happy path of a rule whose failure mode
+   lives elsewhere.
+2. **AC2 and AC3 gained explicit status codes and bodies.** "An empty list is returned, not an
+   error" and "the system returns 404" left the pair mutually ambiguous, and they are the two
+   halves of one decision — an empty result means 200 for an existing drone and 404 for a missing
+   one. Both now pin the status and the exact body, and AC3 states the wrong answer it is
+   guarding against (200 + `[]`), since that is what the natural one-query implementation
+   produces.
+3. **AC4 was not independently testable.** "Includes its weight and customer name" names no field
+   identifiers and no types. It now points at the `OrderResponse` shape frozen by spec 001 and
+   requires numeric comparison for `weightKg`, so a `4` vs `4.000` serialization difference does
+   not decide the test.
+4. **List ordering was made explicitly unspecified.** "All three are returned" says nothing about
+   sequence. Left alone, the first implementation's incidental ordering would get baked into a
+   brittle assertion and then be treated as contract. Out of scope, with order-independent
+   assertions mandated.
+5. **Aggregates were ruled out.** "Review its workload" is the kind of phrase that invites a
+   total-weight or remaining-capacity field nobody asked for. Named in Out of Scope rather than
+   left to judgement.
+6. **No new ACs were added,** and the 404 path reuses spec 001's existing exception and handler
+   rather than introducing a parallel mechanism.
