@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "oracle-query": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["mcp-servers/oracle-query-mcp/index.js"],
+      "env": {
+        "ORACLE_USER": "${ORACLE_USER}",
+        "ORACLE_PASSWORD": "${ORACLE_PASSWORD}",
+        "ORACLE_CONNECT_STRING": "${ORACLE_CONNECT_STRING}"
+      }
+    }
+  }
+}

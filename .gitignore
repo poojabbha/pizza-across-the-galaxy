@@ -31,3 +31,6 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### MCP servers ###
+mcp-servers/*/node_modules/
